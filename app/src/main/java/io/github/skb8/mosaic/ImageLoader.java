@@ -8,20 +8,27 @@ import android.util.LruCache;
 import android.widget.ImageView;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 final class ImageLoader {
     interface Callback { void loaded(Bitmap bitmap); }
 
-    private static final int MAX_IMAGE_BYTES = 16 * 1024 * 1024;
+    private final ImageStore store;
+    private final ExecutorService fullImages = Executors.newFixedThreadPool(2);
+    private final ExecutorService prefetch = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(12));
+    private final Set<String> queued = ConcurrentHashMap.newKeySet();
     private final ExecutorService workers = Executors.newFixedThreadPool(4);
     private final Handler main = new Handler(Looper.getMainLooper());
     private final LruCache<Key, Bitmap> cache = new LruCache<>(24 * 1024 * 1024) {
@@ -33,6 +40,8 @@ final class ImageLoader {
     private boolean closed;
 
     private record Key(String url, int limit) {}
+
+    ImageLoader(ImageStore store) { this.store = store; }
 
     void loadInto(String url, int limit, ImageView view) {
         Object token = new Object();
@@ -63,8 +72,8 @@ final class ImageLoader {
         requests = new ArrayList<>();
         requests.add(callback);
         pending.put(key, requests);
-        workers.execute(() -> {
-            Bitmap bitmap = download(key);
+        (limit >= 1000 ? fullImages : workers).execute(() -> {
+            Bitmap bitmap = decode(key);
             main.post(() -> {
                 List<Callback> waiting = pending.remove(key);
                 if (waiting == null) return;
@@ -74,28 +83,36 @@ final class ImageLoader {
         });
     }
 
+    void prefetch(String url) {
+        if (closed || url.isEmpty() || !queued.add(url)) return;
+        try {
+            prefetch.execute(() -> {
+                try {
+                    if (!store.contains(url)) store.bytes(url);
+                } catch (IOException ignored) {
+                    // Opening the photo gives the request another chance.
+                } finally {
+                    queued.remove(url);
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+            queued.remove(url);
+        }
+    }
+
     void close() {
         closed = true;
         pending.clear();
         cache.evictAll();
         workers.shutdownNow();
+        fullImages.shutdownNow();
+        prefetch.shutdownNow();
+        queued.clear();
     }
 
-    private static Bitmap download(Key key) {
-        HttpURLConnection connection = null;
+    private Bitmap decode(Key key) {
         try {
-            connection = (HttpURLConnection) new URL(key.url()).openConnection();
-            connection.setConnectTimeout(8_000);
-            connection.setReadTimeout(12_000);
-            connection.setInstanceFollowRedirects(false);
-            connection.setRequestProperty("Accept", "image/webp,image/*");
-            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) return null;
-            String type = connection.getContentType();
-            if (type != null && !type.startsWith("image/")) return null;
-            byte[] data;
-            try (InputStream input = connection.getInputStream()) {
-                data = MagazineApi.read(input, MAX_IMAGE_BYTES);
-            }
+            byte[] data = store.bytes(key.url());
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(data, 0, data.length, options);
@@ -108,8 +125,6 @@ final class ImageLoader {
             return BitmapFactory.decodeByteArray(data, 0, data.length, options);
         } catch (IOException ignored) {
             return null;
-        } finally {
-            if (connection != null) connection.disconnect();
         }
     }
 }

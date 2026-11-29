@@ -1,7 +1,10 @@
 package io.github.skb8.mosaic;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -9,6 +12,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.TextUtils;
@@ -24,11 +28,16 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.Toast;
 import android.widget.TextView;
 import android.window.OnBackInvokedDispatcher;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Callable;
@@ -37,18 +46,37 @@ import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
 public final class MainActivity extends Activity {
-    private static final int BG = 0xfff7f6f0;
-    private static final int TEXT = 0xff1b2620;
-    private static final int SECONDARY = 0xff4c6054;
-    private static final int GREEN = 0xff255645;
-    private static final int CHIP = 0xffe9eee4;
+    private static final int PICK_PHOTO_DESTINATION = 10;
+    private int BG;
+    private int TEXT;
+    private int SECONDARY;
+    private int GREEN;
+    private int CHIP;
+    private int selectedText;
+    private boolean nightMode;
     private static final int DARK = 0xff101411;
     private static final int DARK_BUTTON = 0xff2a322c;
     private static final int WHITE = 0xfff8f9f4;
 
     private final MagazineApi api = new MagazineApi();
     private final ExecutorService network = Executors.newFixedThreadPool(3);
-    private final ImageLoader images = new ImageLoader();
+    private final WallpaperCatalog catalog = new WallpaperCatalog(api);
+    private final ExecutorService downloads = Executors.newSingleThreadExecutor();
+    private ImageStore imageStore;
+    private ImageLoader images;
+    private final List<WallpaperCatalog.Wallpaper> feed = new ArrayList<>();
+    private final Set<String> feedIds = new HashSet<>();
+    private final Map<String, MagazineApi.Collection> recommendations = new LinkedHashMap<>();
+    private WallpaperCatalog.Cursor feedCursor = WallpaperCatalog.Cursor.START;
+    private int feedIndex;
+    private int emptyBatches;
+    private boolean feedLoading;
+    private boolean advanceWhenReady;
+    private boolean mixed;
+    private boolean categorized;
+    private boolean detailFromFeed;
+    private boolean downloading;
+    private String pendingDocument;
     private final List<MagazineApi.Category> categories = new ArrayList<>();
     private final List<MagazineApi.Collection> collections = new ArrayList<>();
     private final List<MagazineApi.Photo> photos = new ArrayList<>();
@@ -59,6 +87,11 @@ public final class MainActivity extends Activity {
     private LinearLayout detail;
     private LinearLayout viewer;
     private LinearLayout chipRow;
+    private LinearLayout tabs;
+    private HorizontalScrollView categoriesScroller;
+    private LinearLayout relatedPanel;
+    private LinearLayout relatedContent;
+    private TextView relatedButton;
     private GridView homeGrid;
     private GridView detailGrid;
     private FrameLayout homeContent;
@@ -72,7 +105,7 @@ public final class MainActivity extends Activity {
     private TextView detailCount;
     private Icon previous;
     private Icon next;
-    private Icon zoom;
+    private Icon download;
     private PhotoView photoView;
     private GridAdapter catalogAdapter;
     private GridAdapter photoAdapter;
@@ -91,6 +124,16 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        BG = getColor(R.color.catalog_background);
+        TEXT = getColor(R.color.catalog_text);
+        SECONDARY = getColor(R.color.catalog_secondary);
+        GREEN = getColor(R.color.catalog_accent);
+        CHIP = getColor(R.color.catalog_chip);
+        selectedText = getColor(R.color.catalog_selected_text);
+        nightMode = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+        imageStore = new ImageStore(this);
+        images = new ImageLoader(imageStore);
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
         if (Build.VERSION.SDK_INT >= 29) {
@@ -113,7 +156,13 @@ public final class MainActivity extends Activity {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
         }
-        if (state != null) activeCategory = state.getInt("category", MagazineApi.FEATURED);
+        if (state != null) {
+            activeCategory = state.getInt("category", MagazineApi.FEATURED);
+            categorized = state.getBoolean("categorized");
+            feedIndex = state.getInt("feedIndex");
+            detailFromFeed = state.getBoolean("detailFromFeed");
+            pendingDocument = state.getString("pendingDocument");
+        }
         buildHome();
         show(home);
         loadCategories();
@@ -121,18 +170,27 @@ public final class MainActivity extends Activity {
         if (state != null && state.getString("collectionId") != null) {
             openCollection(new MagazineApi.Collection(state.getString("collectionId"),
                     state.getString("collectionTitle", ""), state.getString("collectionText", ""),
-                    "", state.getInt("collectionCount")), state.getInt("photo", -1));
+                    state.getString("collectionCover", ""), state.getInt("collectionCount")), state.getInt("photo", -1));
+        } else if (state != null && state.getBoolean("mixed")) {
+            openMixedViewer();
         }
+        loadFeed();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putInt("category", activeCategory);
+        state.putBoolean("categorized", categorized);
+        state.putBoolean("mixed", mixed);
+        state.putInt("feedIndex", feedIndex);
+        state.putBoolean("detailFromFeed", detailFromFeed);
+        state.putString("pendingDocument", pendingDocument);
         if (current != null) {
             state.putString("collectionId", current.id());
             state.putString("collectionTitle", current.title());
             state.putString("collectionText", current.description());
             state.putInt("collectionCount", current.count());
+            state.putString("collectionCover", current.cover());
             state.putInt("photo", viewer == null ? -1 : photoIndex);
         }
     }
@@ -145,6 +203,8 @@ public final class MainActivity extends Activity {
         closed = true;
         images.close();
         network.shutdownNow();
+        catalog.close();
+        downloads.shutdown();
         super.onDestroy();
     }
 
@@ -154,21 +214,28 @@ public final class MainActivity extends Activity {
         top.setPadding(dp(20), dp(14), dp(16), dp(9));
         LinearLayout name = vertical();
         name.addView(text(getString(R.string.app_name), 38, TEXT, true));
-        name.addView(text(getString(R.string.catalog), 15, SECONDARY, false));
         top.addView(name, weighted());
         top.addView(icon("refresh", R.string.refresh, false, () -> {
+            catalog.clearFeatured();
             loadCategories();
             reloadCatalog();
         }), size(48, 48));
         home.addView(top, new LinearLayout.LayoutParams(-1, -2));
 
-        HorizontalScrollView slider = new HorizontalScrollView(this);
-        slider.setHorizontalScrollBarEnabled(false);
-        slider.setFillViewport(false);
+        HorizontalScrollView nav = new HorizontalScrollView(this);
+        nav.setHorizontalScrollBarEnabled(false);
+        tabs = row();
+        tabs.setPadding(dp(16), dp(4), dp(16), dp(8));
+        nav.addView(tabs);
+        home.addView(nav, new LinearLayout.LayoutParams(-1, -2));
+        renderTabs();
+
+        categoriesScroller = new HorizontalScrollView(this);
+        categoriesScroller.setHorizontalScrollBarEnabled(false);
         chipRow = row();
-        chipRow.setPadding(dp(18), dp(4), dp(18), dp(12));
-        slider.addView(chipRow);
-        home.addView(slider, new LinearLayout.LayoutParams(-1, -2));
+        chipRow.setPadding(dp(16), 0, dp(16), dp(8));
+        categoriesScroller.addView(chipRow);
+        home.addView(categoriesScroller, new LinearLayout.LayoutParams(-1, -2));
         renderCategories();
 
         homeContent = new FrameLayout(this);
@@ -190,6 +257,29 @@ public final class MainActivity extends Activity {
         root.addView(home, fill());
     }
 
+    private void renderTabs() {
+        tabs.removeAllViews();
+        addTab(R.string.lockscreen, false, this::openMixedViewer);
+        addTab(R.string.recommended, !categorized, () -> changeSection(false));
+        addTab(R.string.wallpapers, categorized, () -> changeSection(true));
+    }
+
+    private void addTab(int label, boolean selected, Runnable action) {
+        TextView tab = pill(getString(label), selected, action);
+        tab.setPadding(dp(11), 0, dp(11), 0);
+        var params = new LinearLayout.LayoutParams(-2, dp(46));
+        params.setMarginEnd(dp(5));
+        tabs.addView(tab, params);
+    }
+
+    private void changeSection(boolean showCategories) {
+        if (categorized == showCategories) return;
+        categorized = showCategories;
+        renderTabs();
+        renderCategories();
+        reloadCatalog();
+    }
+
     private void loadCategories() {
         categoryError = false;
         fetch(api::categories, result -> {
@@ -204,7 +294,8 @@ public final class MainActivity extends Activity {
 
     private void renderCategories() {
         chipRow.removeAllViews();
-        addChip(MagazineApi.FEATURED, getString(R.string.featured));
+        categoriesScroller.setVisibility(categorized ? View.VISIBLE : View.GONE);
+        addChip(MagazineApi.FEATURED, getString(R.string.all_categories));
         for (var category : categories) {
             if (category.id() != MagazineApi.FEATURED) {
                 addChip(category.id(), categoryLabel(category));
@@ -266,12 +357,13 @@ public final class MainActivity extends Activity {
         if (pageInFlight || !more) return;
         pageInFlight = true;
         pageError = false;
-        int requestedCategory = activeCategory;
+        int requestedCategory = categorized ? activeCategory : MagazineApi.FEATURED;
         int page = nextPage;
         int version = catalogVersion;
         setHomeNotice(collections.isEmpty()
                 ? notice(homeContent, R.string.loading, true, null, false, false) : null);
-        fetch(() -> api.collections(requestedCategory, page), result -> {
+        fetch(() -> requestedCategory == MagazineApi.FEATURED ? catalog.featured(page)
+                : api.collections(requestedCategory, page), result -> {
             if (version != catalogVersion) return;
             pageInFlight = false;
             if (result == null) {
@@ -281,11 +373,15 @@ public final class MainActivity extends Activity {
                         false, this::loadPage, false, bottom));
                 return;
             }
+            if (requestedCategory == MagazineApi.FEATURED) rememberRecommendations(result.items());
             int before = collections.size();
             for (var collection : result.items()) {
                 if (shownCollections.add(collection.id())) collections.add(collection);
             }
             more = result.more() && collections.size() != before;
+            for (int i = before; i < Math.min(before + 6, collections.size()); i++) {
+                images.prefetch(collections.get(i).cover());
+            }
             nextPage++;
             catalogAdapter.notifyDataSetChanged();
             setHomeNotice(collections.isEmpty()
@@ -350,10 +446,7 @@ public final class MainActivity extends Activity {
         int version = ++detailVersion;
         String collectionId = current.id();
         String ratio = aspect();
-        fetch(() -> {
-            List<MagazineApi.Photo> result = api.photos(collectionId, ratio);
-            return result.isEmpty() && !"20:9".equals(ratio) ? api.photos(collectionId, "20:9") : result;
-        }, result -> {
+        fetch(() -> catalog.photos(collectionId, ratio), result -> {
             if (version != detailVersion) return;
             detailContent.removeView(detailNotice);
             if (result == null) {
@@ -363,6 +456,7 @@ public final class MainActivity extends Activity {
             }
             photos.clear();
             photos.addAll(result);
+            for (int i = 0; i < Math.min(photos.size(), 3); i++) images.prefetch(photos.get(i).full());
             photoAdapter.notifyDataSetChanged();
             setDetailCount(photos.size());
             detailNotice = photos.isEmpty()
@@ -379,6 +473,23 @@ public final class MainActivity extends Activity {
     }
 
     private void openViewer(int index) {
+        mixed = false;
+        buildViewer();
+        renderPhoto(index);
+    }
+
+    private void openMixedViewer() {
+        mixed = true;
+        buildViewer();
+        if (feed.isEmpty()) {
+            showViewerMessage(feedCursor == null ? R.string.feed_empty : R.string.loading, null);
+            loadFeed();
+        } else {
+            renderPhoto(Math.min(feedIndex, feed.size() - 1));
+        }
+    }
+
+    private void buildViewer() {
         viewer = vertical();
         LinearLayout toolbar = row();
         toolbar.setPadding(dp(12), dp(6), dp(12), dp(4));
@@ -386,17 +497,17 @@ public final class MainActivity extends Activity {
         photoIndexLabel = text("", 15, WHITE, true);
         photoIndexLabel.setGravity(Gravity.CENTER);
         toolbar.addView(photoIndexLabel, weighted());
-        zoom = icon("zoom", R.string.zoom, true, () -> photoView.toggleZoom());
-        toolbar.addView(zoom, size(48, 48));
+        download = icon("download", R.string.download, true, this::downloadCurrent);
+        toolbar.addView(download, size(48, 48));
         viewer.addView(toolbar, new LinearLayout.LayoutParams(-1, -2));
 
         photoContent = new FrameLayout(this);
-        photoView = new PhotoView(this, this::browse);
+        photoView = new PhotoView(this, this::browse, this::showRelated);
         photoContent.addView(photoView, fill());
         viewer.addView(photoContent, new LinearLayout.LayoutParams(-1, 0, 1));
 
         LinearLayout bottom = row();
-        bottom.setPadding(dp(12), dp(8), dp(12), dp(8));
+        bottom.setPadding(dp(12), dp(8), dp(12), 0);
         previous = icon("back", R.string.previous, true, () -> browse(-1));
         bottom.addView(previous, size(48, 48));
         photoTitle = text("", 16, WHITE, true);
@@ -408,72 +519,338 @@ public final class MainActivity extends Activity {
         next = icon("next", R.string.next, true, () -> browse(1));
         bottom.addView(next, size(48, 48));
         viewer.addView(bottom, new LinearLayout.LayoutParams(-1, -2));
+
+        relatedButton = text(getString(R.string.related), 13, WHITE, true);
+        relatedButton.setGravity(Gravity.CENTER);
+        relatedButton.setOnClickListener(view -> showRelated());
+        viewer.addView(relatedButton, new LinearLayout.LayoutParams(-1, dp(48)));
         root.addView(viewer, fill());
         show(viewer);
-        renderPhoto(index);
+    }
+
+    private int viewerSize() { return mixed ? feed.size() : photos.size(); }
+
+    private int viewerIndex() { return mixed ? feedIndex : photoIndex; }
+
+    private MagazineApi.Photo photoAt(int index) {
+        return mixed ? feed.get(index).photo() : photos.get(index);
     }
 
     private void browse(int direction) {
-        int target = photoIndex + direction;
-        if (target >= 0 && target < photos.size()) renderPhoto(target);
+        if (viewer == null || relatedPanel != null || viewerSize() == 0) return;
+        int target = viewerIndex() + direction;
+        if (target >= 0 && target < viewerSize()) {
+            renderPhoto(target);
+        } else if (mixed && direction > 0 && feedCursor != null) {
+            advanceWhenReady = true;
+            if (emptyBatches >= 3) emptyBatches = 0;
+            loadFeed();
+        }
     }
 
     private void renderPhoto(int index) {
-        photoIndex = index;
+        if (mixed) feedIndex = index;
+        else photoIndex = index;
         int version = ++photoVersion;
-        var photo = photos.get(index);
+        var photo = photoAt(index);
         String title = photo.title().isEmpty() ? getString(R.string.photo, index + 1) : photo.title();
-        photoIndexLabel.setText(getString(R.string.photo_position, index + 1, photos.size()));
         photoTitle.setText(title);
         photoView.setContentDescription(title);
-        setIconEnabled(previous, index > 0);
-        setIconEnabled(next, index + 1 < photos.size());
-        setIconEnabled(zoom, false);
+        positionViewer();
+        relatedButton.setEnabled(true);
+        setIconEnabled(download, !downloading && pendingDocument == null);
         photoView.show(null);
-        if (photoNotice != null) photoContent.removeView(photoNotice);
-        photoNotice = notice(photoContent, R.string.loading, true, null, true, false);
+        showViewerMessage(R.string.loading, null);
         images.load(photo.full(), 1280, bitmap -> {
             if (version != photoVersion) return;
             if (bitmap == null && !photo.preview().equals(photo.full())) {
-                images.load(photo.preview(), 1280, preview -> showPhoto(version, index, preview));
+                images.load(photo.preview(), 1280, preview -> showPhoto(version, preview));
             } else {
-                showPhoto(version, index, bitmap);
+                showPhoto(version, bitmap);
             }
         });
+        for (int offset : new int[]{1, -1, 2}) {
+            int adjacent = index + offset;
+            if (adjacent >= 0 && adjacent < viewerSize()) images.prefetch(photoAt(adjacent).full());
+        }
+        if (mixed && viewerSize() - index <= 6) loadFeed();
     }
 
-    private void showPhoto(int version, int index, android.graphics.Bitmap bitmap) {
+    private void positionViewer() {
+        int index = viewerIndex();
+        photoIndexLabel.setText(getString(R.string.photo_position, index + 1, viewerSize()));
+        setIconEnabled(previous, index > 0);
+        setIconEnabled(next, index + 1 < viewerSize() || mixed && feedCursor != null);
+    }
+
+    private void showViewerMessage(int status, Runnable retry) {
+        if (photoNotice != null) photoContent.removeView(photoNotice);
+        photoNotice = notice(photoContent, status, status == R.string.loading, retry, true, false);
+        if (viewerSize() == 0) {
+            setIconEnabled(previous, false);
+            setIconEnabled(next, false);
+            setIconEnabled(download, false);
+            relatedButton.setEnabled(false);
+        }
+    }
+
+    private void showPhoto(int version, android.graphics.Bitmap bitmap) {
         if (version != photoVersion) return;
         photoContent.removeView(photoNotice);
         photoNotice = null;
         if (bitmap == null) {
-            photoNotice = notice(photoContent, R.string.photo_error, false,
-                    () -> renderPhoto(index), true, false);
+            showViewerMessage(R.string.photo_error, () -> renderPhoto(viewerIndex()));
         } else {
             photoView.show(bitmap);
-            setIconEnabled(zoom, true);
         }
     }
+
+    private void loadFeed() {
+        if (feedLoading || feedCursor == null || emptyBatches >= 3) return;
+        feedLoading = true;
+        var cursor = feedCursor;
+        String ratio = aspect();
+        fetch(() -> catalog.batch(cursor, ratio), result -> {
+            feedLoading = false;
+            if (result == null) {
+                if (mixed && viewer != null && feed.isEmpty()) {
+                    showViewerMessage(R.string.feed_error, this::retryFeed);
+                } else if (advanceWhenReady) {
+                    Toast.makeText(this, R.string.feed_error, Toast.LENGTH_SHORT).show();
+                }
+                advanceWhenReady = false;
+                return;
+            }
+            feedCursor = result.next();
+            rememberRecommendations(result.collections());
+            int before = feed.size();
+            for (var entry : result.wallpapers()) {
+                if (feedIds.add(entry.photo().id())) feed.add(entry);
+            }
+            if (feed.size() == before) {
+                emptyBatches++;
+                if (feedCursor != null && emptyBatches < 3) {
+                    loadFeed();
+                } else if (mixed && viewer != null && feed.isEmpty()) {
+                    showViewerMessage(R.string.feed_empty, feedCursor == null ? null : this::retryFeed);
+                } else if (mixed && viewer != null) {
+                    positionViewer();
+                }
+                return;
+            }
+            emptyBatches = 0;
+            for (int i = before; i < Math.min(before + 2, feed.size()); i++) {
+                images.prefetch(feed.get(i).photo().full());
+            }
+            if (mixed && viewer != null) {
+                if (before == 0) renderPhoto(Math.min(feedIndex, feed.size() - 1));
+                else if (advanceWhenReady && relatedPanel == null) renderPhoto(Math.min(feedIndex + 1, feed.size() - 1));
+                else positionViewer();
+            }
+            advanceWhenReady = false;
+        });
+    }
+
+    private void retryFeed() {
+        emptyBatches = 0;
+        showViewerMessage(R.string.loading, null);
+        loadFeed();
+    }
+
+    private void rememberRecommendations(List<MagazineApi.Collection> items) {
+        for (var item : items) {
+            if (recommendations.size() >= 40) break;
+            recommendations.putIfAbsent(item.id(), item);
+        }
+        if (relatedPanel != null) renderRelated();
+    }
+
+    private void showRelated() {
+        if (viewer == null || viewerSize() == 0 || relatedPanel != null) return;
+        relatedPanel = vertical();
+        relatedPanel.setBackgroundColor(BG);
+        relatedPanel.setClickable(true);
+        var toolbar = row();
+        toolbar.setPadding(dp(12), dp(6), dp(16), dp(6));
+        toolbar.addView(icon("back", R.string.back, false, this::goBack), size(48, 48));
+        TextView title = text(getString(R.string.related), 19, TEXT, true);
+        title.setPadding(dp(12), 0, 0, 0);
+        toolbar.addView(title, weighted());
+        relatedPanel.addView(toolbar, new LinearLayout.LayoutParams(-1, -2));
+        var scroll = new ScrollView(this);
+        relatedContent = vertical();
+        relatedContent.setPadding(dp(16), 0, dp(16), dp(16));
+        scroll.addView(relatedContent);
+        relatedPanel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        root.addView(relatedPanel, fill());
+        show(relatedPanel);
+        renderRelated();
+    }
+
+    private void renderRelated() {
+        var album = mixed ? feed.get(feedIndex).collection() : current;
+        relatedContent.removeAllViews();
+        relatedHeading(R.string.current_collection);
+        relatedCard(album);
+
+        relatedHeading(R.string.recommended);
+        Map<String, MagazineApi.Collection> nearby = new LinkedHashMap<>();
+        if (categorized && !mixed) {
+            for (var item : collections) nearby.putIfAbsent(item.id(), item);
+        }
+        for (var item : recommendations.values()) nearby.putIfAbsent(item.id(), item);
+        nearby.remove(album.id());
+        int shown = 0;
+        for (var candidate : nearby.values()) {
+            relatedCard(candidate);
+            if (++shown == 8) break;
+        }
+        if (shown == 0) relatedContent.addView(text(getString(R.string.related_empty), 14, SECONDARY, false));
+    }
+
+    private void relatedHeading(int title) {
+        TextView label = text(getString(title), 15, GREEN, true);
+        label.setPadding(0, dp(18), 0, dp(8));
+        relatedContent.addView(label);
+    }
+
+    private void relatedCard(MagazineApi.Collection collection) {
+        var card = row();
+        card.setBackground(ripple(CHIP, 16));
+        card.setPadding(dp(8), dp(8), dp(12), dp(8));
+        ImageView cover = new ImageView(this);
+        cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        cover.setBackground(round(getColor(R.color.catalog_placeholder), 12));
+        cover.setClipToOutline(true);
+        card.addView(cover, size(56, 64));
+        images.loadInto(collection.cover(), 480, cover);
+        TextView caption = text(titleOf(collection), 16, TEXT, true);
+        caption.setPadding(dp(12), 0, 0, 0);
+        caption.setMaxLines(2);
+        caption.setEllipsize(TextUtils.TruncateAt.END);
+        card.addView(caption, weighted());
+        card.setOnClickListener(view -> openRelatedCollection(collection));
+        var layout = new LinearLayout.LayoutParams(-1, -2);
+        layout.bottomMargin = dp(8);
+        relatedContent.addView(card, layout);
+    }
+
+    private void openRelatedCollection(MagazineApi.Collection collection) {
+        boolean fromFeed = mixed || detailFromFeed;
+        closeRelated();
+        closeViewer();
+        if (current != null && current.id().equals(collection.id())) {
+            show(detail);
+            return;
+        }
+        closeDetail();
+        detailFromFeed = fromFeed;
+        openCollection(collection, -1);
+    }
+
+    private void downloadCurrent() {
+        if (viewer == null || viewerSize() == 0 || downloading || pendingDocument != null) return;
+        var photo = photoAt(viewerIndex());
+        var file = WallpaperDownload.info(photo);
+        if (Build.VERSION.SDK_INT >= 29) {
+            savePhoto(photo.full(), bytes -> WallpaperDownload.toGallery(getContentResolver(), file, bytes));
+        } else {
+            pendingDocument = photo.full();
+            setIconEnabled(download, false);
+            Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            picker.addCategory(Intent.CATEGORY_OPENABLE);
+            picker.setType(file.mime());
+            picker.putExtra(Intent.EXTRA_TITLE, file.name());
+            try {
+                startActivityForResult(picker, PICK_PHOTO_DESTINATION);
+            } catch (ActivityNotFoundException error) {
+                pendingDocument = null;
+                setIconEnabled(download, true);
+                Toast.makeText(this, R.string.download_error, Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_PHOTO_DESTINATION) return;
+        String url = pendingDocument;
+        pendingDocument = null;
+        Uri destination = data == null ? null : data.getData();
+        if (result == RESULT_OK && destination != null && url != null) {
+            savePhoto(url, bytes -> WallpaperDownload.write(getContentResolver(), destination, bytes));
+        } else if (viewer != null) {
+            setIconEnabled(download, viewerSize() > 0);
+        }
+    }
+
+    private void savePhoto(String url, DownloadTarget target) {
+        downloading = true;
+        if (viewer != null) setIconEnabled(download, false);
+        Toast.makeText(this, R.string.downloading, Toast.LENGTH_SHORT).show();
+        downloads.execute(() -> {
+            int message = R.string.downloaded;
+            try {
+                target.write(imageStore.bytes(url));
+            } catch (IOException | RuntimeException error) {
+                message = R.string.download_error;
+            }
+            int result = message;
+            runOnUiThread(() -> {
+                if (closed) return;
+                downloading = false;
+                if (viewer != null) setIconEnabled(download, viewerSize() > 0);
+                Toast.makeText(this, result, Toast.LENGTH_SHORT).show();
+            });
+        });
+    }
+
+    private interface DownloadTarget { void write(byte[] bytes) throws IOException; }
 
     private void setIconEnabled(Icon icon, boolean enabled) {
         icon.setEnabled(enabled);
         icon.setAlpha(enabled ? 1f : 0.35f);
     }
 
+    private void closeRelated() {
+        if (relatedPanel == null) return;
+        root.removeView(relatedPanel);
+        relatedPanel = null;
+        relatedContent = null;
+    }
+
+    private void closeViewer() {
+        if (viewer == null) return;
+        photoVersion++;
+        root.removeView(viewer);
+        viewer = null;
+        photoNotice = null;
+        mixed = false;
+        advanceWhenReady = false;
+    }
+
+    private void closeDetail() {
+        if (detail == null) return;
+        detailVersion++;
+        root.removeView(detail);
+        detail = null;
+        detailNotice = null;
+        current = null;
+        detailFromFeed = false;
+    }
+
     private void goBack() {
-        if (viewer != null) {
-            photoVersion++;
-            root.removeView(viewer);
-            viewer = null;
-            photoNotice = null;
-            show(detail);
+        if (relatedPanel != null) {
+            closeRelated();
+            show(viewer);
+        } else if (viewer != null) {
+            closeViewer();
+            show(detail == null ? home : detail);
         } else if (detail != null) {
-            detailVersion++;
-            root.removeView(detail);
-            detail = null;
-            detailNotice = null;
-            current = null;
-            show(home);
+            boolean restoreFeed = detailFromFeed;
+            closeDetail();
+            if (restoreFeed) openMixedViewer();
+            else show(home);
         } else {
             finish();
         }
@@ -487,7 +864,7 @@ public final class MainActivity extends Activity {
         root.setBackgroundColor(dark ? DARK : BG);
         int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                 | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
-        if (!dark) {
+        if (!dark && !nightMode) {
             flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
             if (Build.VERSION.SDK_INT >= 26) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         }
@@ -575,7 +952,7 @@ public final class MainActivity extends Activity {
     }
 
     private TextView pill(String label, boolean selected, Runnable action) {
-        TextView button = text(label, 14, selected ? WHITE : GREEN, true);
+        TextView button = text(label, 14, selected ? selectedText : GREEN, true);
         button.setGravity(Gravity.CENTER);
         button.setPadding(dp(15), 0, dp(15), 0);
         button.setBackground(ripple(selected ? GREEN : CHIP, 24));
@@ -670,7 +1047,7 @@ public final class MainActivity extends Activity {
         Card(boolean photoCard) {
             super(MainActivity.this);
             this.photoCard = photoCard;
-            setBackground(round(0xffbdcec0, 20));
+            setBackground(round(getColor(R.color.catalog_placeholder), 20));
             setClipToOutline(true);
             setForeground(new RippleDrawable(ColorStateList.valueOf(0x44ffffff), null, round(Color.WHITE, 20)));
             image = new ImageView(MainActivity.this);
@@ -733,11 +1110,11 @@ public final class MainActivity extends Activity {
                     canvas.drawLine(6, -5, 6, -10, paint);
                     canvas.drawLine(6, -5, 1, -5, paint);
                 }
-                case "zoom" -> {
-                    canvas.drawCircle(-2, -2, 5.5f, paint);
-                    canvas.drawLine(2, 2, 8, 8, paint);
-                    canvas.drawLine(-5, -2, 1, -2, paint);
-                    canvas.drawLine(-2, -5, -2, 1, paint);
+                case "download" -> {
+                    canvas.drawLine(0, -8, 0, 3, paint);
+                    canvas.drawLine(-4, -1, 0, 3, paint);
+                    canvas.drawLine(4, -1, 0, 3, paint);
+                    canvas.drawLine(-7, 7, 7, 7, paint);
                 }
                 default -> {
                     int dir = glyph.equals("back") ? -1 : 1;

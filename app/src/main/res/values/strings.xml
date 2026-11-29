@@ -1,9 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="app_name">Мозаика</string>
-    <string name="catalog">Каталог обоев</string>
-    <string name="featured">Избранное</string>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:locale="ru">
+    <string name="app_name">Журнал обоев</string>
     <string name="featured_heading">Подборки</string>
+    <string name="lockscreen">Экран блокировки</string>
+    <string name="recommended">Рекомендации</string>
+    <string name="wallpapers">Обои</string>
+    <string name="all_categories">Все</string>
+    <string name="related">Подборка и рекомендации</string>
+    <string name="current_collection">Текущая подборка</string>
+    <string name="related_empty">Другие подборки пока недоступны.</string>
+    <string name="feed_empty">В ленте пока нет доступных изображений.</string>
+    <string name="feed_error">Не удалось загрузить ленту обоев.</string>
+    <string name="download">Скачать фото</string>
+    <string name="downloading">Фото скачивается…</string>
+    <string name="downloaded">Фото сохранено</string>
+    <string name="download_error">Не удалось сохранить фото</string>
     <string name="back">Назад</string>
     <string name="refresh">Обновить</string>
     <string name="retry">Повторить</string>
@@ -20,7 +31,6 @@
     <string name="photo_position">%1$d / %2$d</string>
     <string name="previous">Предыдущее изображение</string>
     <string name="next">Следующее изображение</string>
-    <string name="zoom">Изменить масштаб изображения</string>
     <plurals name="photo_count">
         <item quantity="one">%d изображение</item>
         <item quantity="few">%d изображения</item>

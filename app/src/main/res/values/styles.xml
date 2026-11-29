@@ -2,8 +2,8 @@
 <resources>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans-serif</item>
-        <item name="android:colorAccent">#265C49</item>
+        <item name="android:colorAccent">@color/catalog_accent</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowBackground">#F7F6F0</item>
+        <item name="android:windowBackground">@color/catalog_background</item>
     </style>
 </resources>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="catalog_background">#F7F6F0</color>
+    <color name="catalog_text">#1B2620</color>
+    <color name="catalog_secondary">#4C6054</color>
+    <color name="catalog_accent">#255645</color>
+    <color name="catalog_chip">#E9EEE4</color>
+    <color name="catalog_selected_text">#F8F9F4</color>
+    <color name="catalog_placeholder">#BDCEC0</color>
+</resources>

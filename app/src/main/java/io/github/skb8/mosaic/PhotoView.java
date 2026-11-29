@@ -14,14 +14,21 @@ final class PhotoView extends ImageView {
     private final Matrix imageTransform = new Matrix();
     private final GestureDetector gestures;
     private final ScaleGestureDetector pinch;
+    private final Navigator navigator;
+    private final Runnable reveal;
     private Bitmap photo;
     private float zoom = 1f;
     private float panX;
     private float panY;
     private boolean multiTouch;
+    private boolean startedUnzoomed;
+    private float startX;
+    private float startY;
 
-    PhotoView(Context context, Navigator navigator) {
+    PhotoView(Context context, Navigator navigator, Runnable reveal) {
         super(context);
+        this.navigator = navigator;
+        this.reveal = reveal;
         setScaleType(ScaleType.MATRIX);
         setClickable(true);
         pinch = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -52,15 +59,6 @@ final class PhotoView extends ImageView {
                 return true;
             }
 
-            @Override public boolean onFling(MotionEvent start, MotionEvent end, float velocityX, float velocityY) {
-                if (multiTouch || zoom > 1.05f || start == null) return false;
-                float dx = end.getX() - start.getX();
-                float dy = end.getY() - start.getY();
-                float threshold = 48 * getResources().getDisplayMetrics().density;
-                if (Math.abs(dx) < threshold || Math.abs(dx) < Math.abs(dy)) return false;
-                navigator.move(dx < 0 ? 1 : -1);
-                return true;
-            }
         });
     }
 
@@ -72,20 +70,32 @@ final class PhotoView extends ImageView {
         transform();
     }
 
-    void toggleZoom() {
-        zoomAt(zoom > 1.05f ? 1f : 2.5f, getWidth() / 2f, getHeight() / 2f);
-    }
-
     @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
         super.onSizeChanged(width, height, oldWidth, oldHeight);
         transform();
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) {
-        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) multiTouch = false;
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            multiTouch = false;
+            startedUnzoomed = zoom <= 1.05f;
+            startX = event.getX();
+            startY = event.getY();
+        }
         if (event.getPointerCount() > 1) multiTouch = true;
         pinch.onTouchEvent(event);
         gestures.onTouchEvent(event);
+        if (action == MotionEvent.ACTION_UP && startedUnzoomed && !multiTouch && zoom <= 1.05f) {
+            float dx = event.getX() - startX;
+            float dy = event.getY() - startY;
+            float threshold = 54 * getResources().getDisplayMetrics().density;
+            if (Math.abs(dx) > threshold && Math.abs(dx) > 1.25f * Math.abs(dy)) {
+                navigator.move(dx < 0 ? 1 : -1);
+            } else if (dy > threshold && dy > 1.25f * Math.abs(dx)) {
+                reveal.run();
+            }
+        }
         return true;
     }
 
