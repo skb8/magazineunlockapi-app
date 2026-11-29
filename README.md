@@ -4,7 +4,7 @@
 
 ## APK
 
-В разделе [Actions](https://github.com/skb8/magazineunlockapi-app/actions/workflows/android.yml) откройте успешный запуск **Android APK** и скачайте артефакт **mosaic-debug-apk**. Распакуйте архив и установите `app-debug.apk` на Android 7.0 или новее. Для загрузки каталога требуется интернет.
+В разделе [Actions](https://github.com/skb8/magazineunlockapi-app/actions/workflows/android.yml) откройте успешный запуск **Android APK** и скачайте артефакт **mosaic-debug-apk**. Если хранилище артефактов Actions недоступно, сборка из `main` публикует `app-debug.apk` в [Releases](https://github.com/skb8/magazineunlockapi-app/releases). Установите APK на Android 7.0 или новее. Для загрузки каталога требуется интернет.
 
 Workflow собирает APK и запускает Android Lint при изменениях ветки `main`, в pull request и при ручном запуске. Для локальной сборки понадобятся JDK 17, Gradle 8.9 и Android SDK 35.
 

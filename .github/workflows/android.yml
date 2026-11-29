@@ -13,8 +13,12 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -33,8 +37,23 @@ jobs:
           gradle-version: '8.9'
       - name: Assemble and lint
         run: gradle --no-daemon :app:assembleDebug :app:lintDebug
-      - uses: actions/upload-artifact@v4
+      - name: Upload APK artifact
+        id: apk
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
         with:
           name: mosaic-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+      - name: Publish APK when artifact storage is unavailable
+        if: steps.apk.outcome == 'failure' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "mosaic-debug-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" \
+            'app/build/outputs/apk/debug/app-debug.apk#Мозаика · Android APK' \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Мозаика · Android debug ${GITHUB_RUN_NUMBER}" \
+            --notes "APK из GitHub Actions. Сборка: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --prerelease
