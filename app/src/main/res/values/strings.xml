@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Мозаика</string>
+    <string name="catalog">Каталог обоев</string>
+    <string name="featured">Избранное</string>
+    <string name="featured_heading">Подборки</string>
+    <string name="back">Назад</string>
+    <string name="refresh">Обновить</string>
+    <string name="retry">Повторить</string>
+    <string name="loading">Загрузка…</string>
+    <string name="load_error">Не удалось загрузить каталог. Проверьте подключение.</string>
+    <string name="category_error">Не удалось загрузить рубрики</string>
+    <string name="empty_collections">В этой рубрике пока нет подборок.</string>
+    <string name="empty_photos">В этой подборке нет доступных изображений.</string>
+    <string name="photos_error">Не удалось загрузить изображения.</string>
+    <string name="photo_error">Изображение не загрузилось</string>
+    <string name="next_page_error">Не удалось загрузить следующую страницу</string>
+    <string name="collection">Подборка</string>
+    <string name="photo">Изображение %1$d</string>
+    <string name="photo_position">%1$d / %2$d</string>
+    <string name="previous">Предыдущее изображение</string>
+    <string name="next">Следующее изображение</string>
+    <string name="zoom">Изменить масштаб изображения</string>
+    <plurals name="photo_count">
+        <item quantity="one">%d изображение</item>
+        <item quantity="few">%d изображения</item>
+        <item quantity="many">%d изображений</item>
+        <item quantity="other">%d изображений</item>
+    </plurals>
+</resources>
