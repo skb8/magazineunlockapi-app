@@ -6,6 +6,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
@@ -522,7 +523,7 @@ public final class MainActivity extends Activity {
         grid.setVerticalSpacing(dp(10));
         grid.setClipToPadding(false);
         grid.setPadding(dp(16), dp(4), dp(16), dp(20));
-        grid.setSelector(Color.TRANSPARENT);
+        grid.setSelector(new ColorDrawable(Color.TRANSPARENT));
         grid.setVerticalScrollBarEnabled(false);
         return grid;
     }
